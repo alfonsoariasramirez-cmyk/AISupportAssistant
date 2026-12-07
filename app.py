@@ -17,6 +17,12 @@ st.set_page_config(
     layout="wide",
 )
 
+SECCIONES = [
+    "Diagnóstico Multimodal",
+    "Métricas de Clasificación y Chatbot",
+    "Estado de Servicios y Errores",
+]
+
 
 @st.cache_resource
 def inicializar_sistema():
@@ -36,6 +42,8 @@ def inicializar_sistema():
 
 agente, modelo_visual_listo = inicializar_sistema()
 
+if "seccion_activa" not in st.session_state:
+    st.session_state["seccion_activa"] = SECCIONES[0]
 if "ultimo_diagnostico" not in st.session_state:
     st.session_state["ultimo_diagnostico"] = None
 if "form_key" not in st.session_state:
@@ -47,21 +55,62 @@ def limpiar_consulta():
     st.session_state["form_key"] += 1
 
 
-# --- BARRA LATERAL IZQUIERDA (MENÚ VERTICAL) ---
+# --- ESTILOS MINIMALISTAS PARA BOTONES DE NAVEGACIÓN LATERAL ---
+st.markdown(
+    """
+    <style>
+        section[data-testid="stSidebar"] .stButton > button {
+            width: 100%;
+            text-align: left;
+            justify-content: flex-start;
+            border-radius: 8px;
+            padding: 0.65rem 0.85rem;
+            border: 1px solid #e2e8f0;
+            background-color: transparent;
+            color: #334155;
+            font-weight: 500;
+            transition: all 0.15s ease;
+        }
+        section[data-testid="stSidebar"] .stButton > button:hover {
+            border-color: #94a3b8;
+            background-color: #f8fafc;
+        }
+        section[data-testid="stSidebar"] .stButton > button[kind="primary"] {
+            background-color: #0f172a;
+            border-color: #0f172a;
+            color: #ffffff;
+            font-weight: 600;
+        }
+        section[data-testid="stSidebar"] .stButton > button[kind="primary"]:hover {
+            background-color: #1e293b;
+            border-color: #1e293b;
+            color: #ffffff;
+        }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+# --- BARRA LATERAL IZQUIERDA (BOTONES MINIMALISTAS) ---
 with st.sidebar:
-    st.title("Navegación")
-    seccion = st.radio(
-        "Selecciona una sección:",
-        options=[
-            "Diagnóstico Multimodal",
-            "Métricas de Clasificación y Chatbot",
-            "Estado de Servicios y Errores",
-        ],
-        index=0,
-    )
+    st.markdown("### Navegación")
+    for nombre_seccion in SECCIONES:
+        es_activa = st.session_state["seccion_activa"] == nombre_seccion
+        etiqueta = f"• {nombre_seccion}" if es_activa else nombre_seccion
+        if st.button(
+            etiqueta,
+            key=f"nav_{nombre_seccion}",
+            type="primary" if es_activa else "secondary",
+            use_container_width=True,
+        ):
+            st.session_state["seccion_activa"] = nombre_seccion
+            st.rerun()
+
     st.divider()
     st.caption("Portal Web de Facturación en la Nube (Oracle/SQL)")
     st.caption("NLP (TF-IDF + SVM) + Visión (ResNet50)")
+
+seccion = st.session_state["seccion_activa"]
 
 st.title("IASupportAssistant — Asistente Multimodal de Soporte L1/L2")
 
@@ -111,7 +160,6 @@ if seccion == "Diagnóstico Multimodal":
             st.image(archivo_imagen, caption="Captura cargada", use_container_width=True)
 
     if ejecutar_btn:
-        # Limpia cualquier análisis previo antes de procesar la nueva solicitud
         st.session_state["ultimo_diagnostico"] = None
 
         if not texto_incidente.strip():
