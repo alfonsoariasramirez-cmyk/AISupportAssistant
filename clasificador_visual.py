@@ -10,37 +10,99 @@
 #   ventanas, gráficos), congelando sus pesos y entrenando únicamente una capa
 #   clasificadora final adaptada a nuestras 4 categorías de errores operativos.
 # ==============================================================================
-TF_CPP_MIN_LOG_LEVEL="2"
 import os
+os.environ["TF_CPP_MIN_LOG_LEVEL"] = "2"
+
 import numpy as np
 import tensorflow as tf
-from tensorflow.keras.applications import ResNet50  # pyright: ignore[reportMissingImports]
-from tensorflow.keras.applications.resnet50 import preprocess_input  # pyright: ignore[reportMissingImports]
-from tensorflow.keras import layers, models  # pyright: ignore[reportMissingModuleSource]
-from tensorflow.keras.utils import load_img, img_to_array  # pyright: ignore[reportMissingImports]
+from tensorflow.keras.applications import ResNet50
+from tensorflow.keras.applications.resnet50 import preprocess_input
+from tensorflow.keras import layers, models
+from tensorflow.keras.utils import load_img, img_to_array
 from sklearn.metrics import (
-    accuracy_score, precision_score, recall_score, 
-    f1_score, confusion_matrix, classification_report
+    accuracy_score,
+    confusion_matrix,
+    precision_recall_fscore_support,
 )
 
-# Clases visuales del dominio ordenadas alfabéticamente (convención estándar de Keras
-# cuando lee carpetas con image_dataset_from_directory)
 CLASES_VISUALES = [
     "alerta_base_datos",
     "error_http_500",
     "fallo_pipeline_cicd",
-    "terminal_logs_error"
+    "terminal_logs_error",
 ]
 
-# Puente semántico que conecta la salida visual de la CNN con las intenciones del Runbook
 MAPEO_VISUAL_A_INTENCION = {
     "alerta_base_datos": "base_datos_lenta",
     "error_http_500": "error_500",
     "fallo_pipeline_cicd": "despliegue_fallido",
-    "terminal_logs_error": "logs_aplicacion"
+    "terminal_logs_error": "logs_aplicacion",
 }
 
 MODELO_VISUAL_PATH = "modelo_visual_resnet50.keras"
+
+
+def _imprimir_tablas_evaluacion_visual(y_true, y_pred, clases):
+    """Imprime la tabla de métricas por clase visual y la matriz de confusión alineadas."""
+    indices = list(range(len(clases)))
+    prec, rec, f1, soporte = precision_recall_fscore_support(
+        y_true, y_pred, labels=indices, zero_division=0
+    )
+    acc_global = float(accuracy_score(y_true, y_pred))
+    macro_prec = float(np.mean(prec))
+    macro_rec = float(np.mean(rec))
+    macro_f1 = float(np.mean(f1))
+
+    print("\n=== MÉTRICAS DEL CLASIFICADOR VISUAL POR CLASE (RESNET50) ===")
+    print(f"Accuracy Global: {acc_global:.4f}\n")
+
+    ancho_clase = max(
+        len("Global / Promedio Macro"), max(len(str(c)) for c in clases)
+    )
+    encabezado = (
+        f"{'Clase Visual':<{ancho_clase}} | "
+        f"{'Soporte (Test)':>14} | "
+        f"{'Precision':>9} | "
+        f"{'Recall':>8} | "
+        f"{'F1-Score':>8}"
+    )
+    separador = "-" * len(encabezado)
+    print(encabezado)
+    print(separador)
+
+    for i, clase in enumerate(clases):
+        print(
+            f"{str(clase):<{ancho_clase}} | "
+            f"{int(soporte[i]):>14} | "
+            f"{prec[i]:>9.2f} | "
+            f"{rec[i]:>8.2f} | "
+            f"{f1[i]:>8.2f}"
+        )
+
+    print(separador)
+    print(
+        f"{'Global / Promedio Macro':<{ancho_clase}} | "
+        f"{int(soporte.sum()):>14} | "
+        f"{macro_prec:>9.2f} | "
+        f"{macro_rec:>8.2f} | "
+        f"{macro_f1:>8.2f}"
+    )
+
+    print("\n=== MATRIZ DE CONFUSIÓN (REAL \\ PREDICCIÓN) ===")
+    cm = confusion_matrix(y_true, y_pred, labels=indices)
+    ancho_col = max(len(str(c)) for c in clases)
+    encabezado_cm = f"{'Real \\ Predicción':<{ancho_clase}} | " + " | ".join(
+        f"{str(c):>{ancho_col}}" for c in clases
+    )
+    separador_cm = "-" * len(encabezado_cm)
+    print(encabezado_cm)
+    print(separador_cm)
+
+    for i, clase in enumerate(clases):
+        fila_vals = " | ".join(
+            f"{int(cm[i, j]):>{ancho_col}}" for j in range(len(clases))
+        )
+        print(f"{str(clase):<{ancho_clase}} | {fila_vals}")
 
 
 def construir_modelo_resnet50(num_clases: int = 4):
@@ -49,56 +111,32 @@ def construir_modelo_resnet50(num_clases: int = 4):
       Entrada (224x224x3) -> Data Augmentation -> Preprocess ResNet50 ->
       Base ResNet50 (Congelada) -> GlobalAveragePooling2D -> Dropout -> Dense Softmax.
     """
-    # 1. Data Augmentation (Aumento de Datos):
-    # Genera variaciones sintéticas en cada época (rotaciones ligeras, zoom, contraste)
-    # para prevenir el sobreajuste (overfitting) en datasets pequeños.
-    # Nota: No aplicamos RandomFlip("horizontal") porque invertiría el texto de las pantallas.
     data_augmentation = tf.keras.Sequential([
         layers.RandomRotation(0.05),
         layers.RandomZoom(0.1),
         layers.RandomContrast(0.1),
     ], name="data_augmentation")
 
-    # 2. Backbone / Extractor de Características (ResNet50):
-    # include_top=False descarta la capa original de 1000 clases de ImageNet.
     base_model = ResNet50(
         weights="imagenet",
         include_top=False,
-        input_shape=(224, 224, 3)
+        input_shape=(224, 224, 3),
     )
-    # Congelamos la red base para que el gradiente no destruya los filtros preentrenados
-    # durante las primeras iteraciones de nuestra nueva cabeza clasificadora.
     base_model.trainable = False
 
-    # 3. Flujo de tensores (Functional API)
     inputs = tf.keras.Input(shape=(224, 224, 3))
     x = data_augmentation(inputs)
-    
-    # preprocess_input convierte RGB a BGR y centra cada canal respecto a la media de ImageNet
     x = preprocess_input(x)
-    
-    # training=False asegura que las capas BatchNormalization internas de ResNet50
-    # operen en modo inferencia usando sus estadísticas globales aprendidas.
     x = base_model(x, training=False)
-    
-    # GlobalAveragePooling2D promedia cada mapa de características (7x7x2048 -> vector de 2048),
-    # reduciendo drásticamente parámetros frente a Flatten().
     x = layers.GlobalAveragePooling2D()(x)
-    
-    # Dropout(0.3) apaga aleatoriamente el 30% de neuronas en entrenamiento para regularizar.
     x = layers.Dropout(0.3)(x)
-    
-    # Capa de salida con activación Softmax: produce una distribución de probabilidad
-    # sobre las 4 clases visuales (la suma de las 4 salidas es igual a 1.0).
     outputs = layers.Dense(num_clases, activation="softmax")(x)
 
     modelo = models.Model(inputs, outputs, name="ResNet50_SoporteOperativo")
-    
-    # Compilación con Adam y categorical_crossentropy (pérdida estándar para multiclase one-hot)
     modelo.compile(
         optimizer=tf.keras.optimizers.Adam(learning_rate=1e-3),
         loss="categorical_crossentropy",
-        metrics=["accuracy"]
+        metrics=["accuracy"],
     )
     return modelo
 
@@ -106,34 +144,40 @@ def construir_modelo_resnet50(num_clases: int = 4):
 def entrenar_y_evaluar_visual(directorio_dataset: str = "dataset_imagenes"):
     """
     Entrena el modelo visual a partir de directorios organizados por clase
-    (dataset_imagenes/train, val, test) y calcula las 5 métricas de evaluación:
-    Accuracy, Precision, Recall, F1-score y Matriz de Confusión.
+    (dataset_imagenes/train, val, test) y muestra las tablas de evaluación.
     """
     if not os.path.exists(directorio_dataset):
         print(f"[AVISO] No se encontró la carpeta '{directorio_dataset}'.")
-        print("Se inicializará y guardará la arquitectura base ResNet50 compilada para pruebas de flujo.")
+        print(
+            "Se inicializará y guardará la arquitectura base ResNet50 compilada para pruebas de flujo."
+        )
         modelo = construir_modelo_resnet50(len(CLASES_VISUALES))
         modelo.save(MODELO_VISUAL_PATH)
         return modelo
 
-    # Carga eficiente por lotes (batches) redimensionando al tamaño nativo de ResNet50 (224x224)
     train_ds = tf.keras.utils.image_dataset_from_directory(
         os.path.join(directorio_dataset, "train"),
-        image_size=(224, 224), batch_size=32, label_mode="categorical", shuffle=True
+        image_size=(224, 224),
+        batch_size=32,
+        label_mode="categorical",
+        shuffle=True,
     )
     val_ds = tf.keras.utils.image_dataset_from_directory(
         os.path.join(directorio_dataset, "val"),
-        image_size=(224, 224), batch_size=32, label_mode="categorical", shuffle=False
+        image_size=(224, 224),
+        batch_size=32,
+        label_mode="categorical",
+        shuffle=False,
     )
     test_ds = tf.keras.utils.image_dataset_from_directory(
         os.path.join(directorio_dataset, "test"),
-        image_size=(224, 224), batch_size=32, label_mode="categorical", shuffle=False
+        image_size=(224, 224),
+        batch_size=32,
+        label_mode="categorical",
+        shuffle=False,
     )
 
     modelo = construir_modelo_resnet50(len(CLASES_VISUALES))
-    
-    # EarlyStopping detiene el entrenamiento si val_loss deja de mejorar por 3 épocas seguidas
-    # y restaura los mejores pesos alcanzados.
     early_stop = tf.keras.callbacks.EarlyStopping(
         monitor="val_loss", patience=3, restore_best_weights=True
     )
@@ -141,7 +185,6 @@ def entrenar_y_evaluar_visual(directorio_dataset: str = "dataset_imagenes"):
     modelo.fit(train_ds, validation_data=val_ds, epochs=15, callbacks=[early_stop])
     modelo.save(MODELO_VISUAL_PATH)
 
-    # Evaluación rigurosa sobre el conjunto de prueba (test_ds) nunca visto en entrenamiento
     y_true = []
     y_pred = []
     for imgs, labels in test_ds:
@@ -149,25 +192,16 @@ def entrenar_y_evaluar_visual(directorio_dataset: str = "dataset_imagenes"):
         y_true.extend(np.argmax(labels.numpy(), axis=1))
         y_pred.extend(np.argmax(preds, axis=1))
 
-    print("\n=== MÉTRICAS DEL CLASIFICADOR VISUAL (RESNET50) ===")
-    print(f"Accuracy : {accuracy_score(y_true, y_pred):.4f}")
-    print(f"Precision: {precision_score(y_true, y_pred, average='weighted'):.4f}")
-    print(f"Recall   : {recall_score(y_true, y_pred, average='weighted'):.4f}")
-    print(f"F1-Score : {f1_score(y_true, y_pred, average='weighted'):.4f}\n")
-    print("=== REPORTE POR CLASE ===")
-    print(classification_report(y_true, y_pred, target_names=CLASES_VISUALES))
-    print("=== MATRIZ DE CONFUSIÓN ===")
-    print(confusion_matrix(y_true, y_pred))
+    clases_detectadas = getattr(test_ds, "class_names", CLASES_VISUALES)
+    _imprimir_tablas_evaluacion_visual(y_true, y_pred, clases_detectadas)
 
     return modelo
 
 
-def clasificar_imagen_incidente(ruta_imagen: str):
+def clasificar_imagen_incidente_detallado(ruta_imagen: str):
     """
-    Realiza inferencia visual sobre una captura de pantalla individual:
-      1. Carga la imagen y la redimensiona a (224, 224) píxeles.
-      2. La convierte a un tensor NumPy y añade la dimensión de lote -> (1, 224, 224, 3).
-      3. Ejecuta forward-pass en ResNet50 y mapea la clase ganadora a una intención operativa.
+    Realiza inferencia visual sobre una captura de pantalla individual y devuelve
+    también información del tensor de entrada y normalización.
     """
     if not os.path.exists(ruta_imagen):
         raise FileNotFoundError(f"La imagen '{ruta_imagen}' no existe.")
@@ -177,19 +211,33 @@ def clasificar_imagen_incidente(ruta_imagen: str):
     else:
         modelo = construir_modelo_resnet50(len(CLASES_VISUALES))
 
-    # Conversión de imagen a tensor de entrada
     img = load_img(ruta_imagen, target_size=(224, 224))
     img_array = img_to_array(img)
-    img_batch = np.expand_dims(img_array, axis=0)  # Keras espera shape (batch_size, H, W, C)
+    img_batch = np.expand_dims(img_array, axis=0)
 
-    # Inferencia
     predicciones = modelo.predict(img_batch, verbose=0)[0]
     idx_max = int(np.argmax(predicciones))
     clase_visual = CLASES_VISUALES[idx_max]
     confianza = float(predicciones[idx_max])
     intencion_asociada = MAPEO_VISUAL_A_INTENCION[clase_visual]
 
-    return clase_visual, confianza, intencion_asociada
+    return {
+        "clase_visual": clase_visual,
+        "confianza": confianza,
+        "intencion_asociada": intencion_asociada,
+        "tensor_shape": tuple(img_batch.shape),
+        "normalizacion": "ResNet50",
+    }
+
+
+def clasificar_imagen_incidente(ruta_imagen: str):
+    """Mantiene la firma original devolviendo (clase_visual, confianza, intencion_asociada)."""
+    detalle = clasificar_imagen_incidente_detallado(ruta_imagen)
+    return (
+        detalle["clase_visual"],
+        detalle["confianza"],
+        detalle["intencion_asociada"],
+    )
 
 
 if __name__ == "__main__":

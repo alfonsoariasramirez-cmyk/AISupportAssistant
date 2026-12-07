@@ -12,19 +12,101 @@
 
 import os
 import joblib
+import numpy as np
 import pandas as pd
 from sklearn.model_selection import train_test_split
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.svm import SVC
 from sklearn.naive_bayes import MultinomialNB
-from sklearn.metrics import accuracy_score, classification_report
-from preprocesamiento import limpiar_texto
+from sklearn.metrics import accuracy_score, precision_recall_fscore_support
+from preprocesamiento import limpiar_texto, obtener_tokens_procesados
 from base_conocimiento import intenciones_runbooks
 
-# Rutas donde se serializan (guardan en disco) los artefactos entrenados
-# para evitar reentrenar el modelo cada vez que se ejecuta el asistente.
 MODELO_PATH = "modelo_nlp_svm.joblib"
 VECTORIZER_PATH = "vectorizador_tfidf.joblib"
+
+
+def _imprimir_dos_tablas_lado_a_lado(y_test, y_pred_nb, y_pred_svm):
+    """Imprime únicamente las dos tablas comparativas con columnas perfectamente alineadas."""
+    acc_nb = accuracy_score(y_test, y_pred_nb)
+    acc_svm = accuracy_score(y_test, y_pred_svm)
+
+    clases = sorted(np.unique(y_test))
+    prec_svm, rec_svm, f1_svm, soporte = precision_recall_fscore_support(
+        y_test, y_pred_svm, labels=clases, zero_division=0
+    )
+    prec_nb, rec_nb, f1_nb, _ = precision_recall_fscore_support(
+        y_test, y_pred_nb, labels=clases, zero_division=0
+    )
+
+    macro_prec_svm = float(np.mean(prec_svm))
+    macro_rec_svm = float(np.mean(rec_svm))
+    macro_f1_svm = float(np.mean(f1_svm))
+
+    macro_prec_nb = float(np.mean(prec_nb))
+    macro_rec_nb = float(np.mean(rec_nb))
+    macro_f1_nb = float(np.mean(f1_nb))
+
+    # 1. Reporte comparativo global con cada métrica lado a lado (SVM vs NB)
+    print("=== REPORTE COMPARATIVO DE MÉTRICAS (TF-IDF) ===")
+    print(
+        f"{'Metrica':<20} | {'SVM_Lineal':>10} | {'Naive_Bayes':>11} | {'Diferencia_SVM_NB':>17}"
+    )
+    print("-" * 67)
+    filas_globales = [
+        ("Accuracy", acc_svm, acc_nb),
+        ("Precision (Macro)", macro_prec_svm, macro_prec_nb),
+        ("Recall (Macro)", macro_rec_svm, macro_rec_nb),
+        ("F1-Score (Macro)", macro_f1_svm, macro_f1_nb),
+    ]
+    for nombre_metrica, val_svm, val_nb in filas_globales:
+        diff = val_svm - val_nb
+        print(
+            f"{nombre_metrica:<20} | {val_svm:>10.4f} | {val_nb:>11.4f} | {diff:>17.4f}"
+        )
+
+    # 2. Tabla comparativa detallada por intención con cada métrica lado a lado
+    print("\n=== TABLA COMPARATIVA DETALLADA POR INTENCIÓN (SVM vs NAIVE BAYES) ===")
+    ancho_intencion = max(len("Promedio Macro / Total"), max(len(str(c)) for c in clases))
+    encabezado = (
+        f"{'Intencion':<{ancho_intencion}} | "
+        f"{'Soporte':>7} | "
+        f"{'Prec_SVM|NB':^13} | "
+        f"{'Rec_SVM|NB':^13} | "
+        f"{'F1_SVM|NB':^13} | "
+        f"{'Delta_F1':>8}"
+    )
+    separador = "-" * len(encabezado)
+    print(encabezado)
+    print(separador)
+
+    for i, clase in enumerate(clases):
+        prec_str = f"{prec_svm[i]:.2f} | {prec_nb[i]:.2f}"
+        rec_str = f"{rec_svm[i]:.2f} | {rec_nb[i]:.2f}"
+        f1_str = f"{f1_svm[i]:.2f} | {f1_nb[i]:.2f}"
+        delta_f1 = f1_svm[i] - f1_nb[i]
+        print(
+            f"{str(clase):<{ancho_intencion}} | "
+            f"{int(soporte[i]):>7} | "
+            f"{prec_str:^13} | "
+            f"{rec_str:^13} | "
+            f"{f1_str:^13} | "
+            f"{delta_f1:>8.2f}"
+        )
+
+    print(separador)
+    prec_macro_str = f"{macro_prec_svm:.2f} | {macro_prec_nb:.2f}"
+    rec_macro_str = f"{macro_rec_svm:.2f} | {macro_rec_nb:.2f}"
+    f1_macro_str = f"{macro_f1_svm:.2f} | {macro_f1_nb:.2f}"
+    delta_macro = macro_f1_svm - macro_f1_nb
+    print(
+        f"{'Promedio Macro / Total':<{ancho_intencion}} | "
+        f"{int(soporte.sum()):>7} | "
+        f"{prec_macro_str:^13} | "
+        f"{rec_macro_str:^13} | "
+        f"{f1_macro_str:^13} | "
+        f"{delta_macro:>8.2f}"
+    )
 
 
 def entrenar_y_evaluar_nlp(csv_path: str = "dataset_intenciones.csv"):
@@ -32,64 +114,40 @@ def entrenar_y_evaluar_nlp(csv_path: str = "dataset_intenciones.csv"):
     Entrena y evalúa dos algoritmos clásicos de clasificación de texto:
       1. Multinomial Naive Bayes (modelo probabilístico generativo, línea base).
       2. SVM con kernel lineal (modelo discriminativo de alto rendimiento en NLP).
-
-    Aplica validación hold-out estratificada (80% entrenamiento, 20% prueba)
-    para medir la capacidad de generalización sobre consultas no vistas.
     """
     if not os.path.exists(csv_path):
         raise FileNotFoundError(
             f"No se encontró el dataset '{csv_path}'. Colócalo en la raíz del proyecto."
         )
-        
-    # 1. Carga de datos y aplicación del pipeline NLP de preprocesamiento
+
     df = pd.read_csv(csv_path)
     df["texto_limpio"] = df["texto_consulta"].apply(limpiar_texto)
-    
-    # 2. División estratificada (stratify=df["intencion"]):
-    # Garantiza que tanto el set de entrenamiento (240 filas) como el de prueba (60 filas)
-    # mantengan exactamente la misma proporción de ejemplos por clase (24 y 6 por intención).
+
     X_train, X_test, y_train, y_test = train_test_split(
-        df["texto_limpio"], 
+        df["texto_limpio"],
         df["intencion"],
-        test_size=0.20, 
-        random_state=42, 
-        stratify=df["intencion"]
+        test_size=0.20,
+        random_state=42,
+        stratify=df["intencion"],
     )
-    
-    # 3. Extracción de características mediante TF-IDF:
-    # ngram_range=(1, 2) captura tanto palabras sueltas (unigramas: "error") como
-    # pares consecutivos (bigramas: "error 500", "certific ssl"), preservando contexto local.
-    # IMPORTANTE: fit_transform() se aplica SOLO en X_train para evitar Data Leakage (fuga de datos).
+
     vectorizer = TfidfVectorizer(ngram_range=(1, 2), max_features=1500)
     X_train_vec = vectorizer.fit_transform(X_train)
     X_test_vec = vectorizer.transform(X_test)
-    
-    # 4A. Entrenamiento Modelo Base: Multinomial Naive Bayes
+
     nb_model = MultinomialNB()
     nb_model.fit(X_train_vec, y_train)
     y_pred_nb = nb_model.predict(X_test_vec)
-    acc_nb = accuracy_score(y_test, y_pred_nb)
-    
-    # 4B. Entrenamiento Modelo Principal: SVM Lineal
-    # probability=True activa la calibración de Platt (validación cruzada interna) para
-    # convertir las distancias al hiperplano en probabilidades entre 0 y 1 (predict_proba).
+
     svm_model = SVC(kernel="linear", C=1.0, probability=True, random_state=42)
     svm_model.fit(X_train_vec, y_train)
     y_pred_svm = svm_model.predict(X_test_vec)
-    acc_svm = accuracy_score(y_test, y_pred_svm)
-    
-    # 5. Reporte comparativo de métricas (Precision, Recall, F1-score)
-    print("=== COMPARACIÓN DE MODELOS NLP (TF-IDF) ===")
-    print(f"Accuracy Multinomial Naive Bayes : {acc_nb:.4f}")
-    print(f"Accuracy SVM Lineal             : {acc_svm:.4f}\n")
-    
-    print("=== REPORTE DE CLASIFICACIÓN DETALLADO (SVM LINEAL) ===")
-    print(classification_report(y_test, y_pred_svm))
-    
-    # 6. Persistencia del modelo y del vocabulario TF-IDF entrenado
+
+    _imprimir_dos_tablas_lado_a_lado(y_test, y_pred_nb, y_pred_svm)
+
     joblib.dump(svm_model, MODELO_PATH)
     joblib.dump(vectorizer, VECTORIZER_PATH)
-    print("Artefactos serializados: 'modelo_nlp_svm.joblib' y 'vectorizador_tfidf.joblib'.")
+    print("\nArtefactos serializados: 'modelo_nlp_svm.joblib' y 'vectorizador_tfidf.joblib'.")
     return svm_model, vectorizer
 
 
@@ -100,34 +158,45 @@ def cargar_modelo_nlp():
     return joblib.load(MODELO_PATH), joblib.load(VECTORIZER_PATH)
 
 
-def predecir_intencion_texto(texto_usuario: str, umbral_confianza: float = 0.25):
+def predecir_intencion_texto_detallado(texto_usuario: str, umbral_confianza: float = 0.25):
     """
-    Realiza la inferencia sobre una nueva consulta en tiempo real:
-      1. Limpia el texto usando exactamente las mismas reglas de entrenamiento.
-      2. Proyecta el texto en el espacio vectorial TF-IDF.
-      3. Obtiene la distribución de probabilidad sobre las 10 intenciones.
-      4. Aplica un umbral de rechazo (threshold) para evitar respuestas erróneas
-         cuando el usuario ingresa texto ambiguo o fuera de dominio.
+    Realiza la inferencia devolviendo un diccionario con tokens, intención,
+    confianza y respuesta del runbook.
     """
     modelo, vectorizer = cargar_modelo_nlp()
-    texto_proc = limpiar_texto(texto_usuario)
+    tokens = obtener_tokens_procesados(texto_usuario)
+    texto_proc = " ".join(tokens)
     vec = vectorizer.transform([texto_proc])
-    
-    # predict_proba devuelve un arreglo con la probabilidad de cada una de las 10 clases
+
     probabilidades = modelo.predict_proba(vec)[0]
-    max_idx = probabilidades.argmax()
+    max_idx = int(probabilidades.argmax())
     confianza = float(probabilidades[max_idx])
     intencion_predicha = modelo.classes_[max_idx]
-    
+
     if confianza < umbral_confianza:
-        return (
-            "desconocida", 
-            confianza, 
-            "No logré identificar con suficiente certeza el incidente. ¿Podrías detallar más o adjuntar una captura de pantalla?"
-        )
-        
+        return {
+            "tokens": tokens,
+            "intencion": "desconocida",
+            "confianza": confianza,
+            "respuesta": (
+                "No logré identificar con suficiente certeza el incidente. "
+                "¿Podrías detallar más o adjuntar una captura de pantalla?"
+            ),
+        }
+
     respuesta = intenciones_runbooks[intencion_predicha]["respuesta"]
-    return intencion_predicha, confianza, respuesta
+    return {
+        "tokens": tokens,
+        "intencion": intencion_predicha,
+        "confianza": confianza,
+        "respuesta": respuesta,
+    }
+
+
+def predecir_intencion_texto(texto_usuario: str, umbral_confianza: float = 0.25):
+    """Mantiene la firma original devolviendo (intencion, confianza, respuesta)."""
+    detalle = predecir_intencion_texto_detallado(texto_usuario, umbral_confianza)
+    return detalle["intencion"], detalle["confianza"], detalle["respuesta"]
 
 
 if __name__ == "__main__":

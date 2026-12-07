@@ -10,58 +10,99 @@
 #     un módulo de decisión combina sus predicciones y niveles de confianza.
 # ==============================================================================
 
-import os
-from motor_inferencia import predecir_intencion_texto
-from clasificador_visual import clasificar_imagen_incidente
+from motor_inferencia import predecir_intencion_texto_detallado
+from clasificador_visual import clasificar_imagen_incidente_detallado
 from base_conocimiento import intenciones_runbooks
+
+
+def _imprimir_runbook_estructurado(intencion: str, fallback_texto: str):
+    """Imprime Diagnóstico y Acción recomendada numerada desde la base de conocimiento."""
+    runbook = intenciones_runbooks.get(intencion)
+    if runbook:
+        print(f"> Diagnóstico         : {runbook['diagnostico']}")
+        print("> Acción recomendada  :")
+        for idx, paso in enumerate(runbook["acciones"], start=1):
+            print(f"  {idx}. {paso}")
+    else:
+        print("> Diagnóstico         : Incidente no clasificado con suficiente certeza.")
+        print("> Acción recomendada  :")
+        print(f"  1. {fallback_texto}")
 
 
 def procesar_consulta_multimodal(texto_usuario: str, ruta_imagen: str = None):
     """
-    Coordina la ejecución de los 3 pasos del flujo multimodal:
-      Paso 1: Procesamiento y clasificación del texto del usuario (NLP + SVM).
-      Paso 2: Clasificación de la evidencia gráfica si el usuario proporciona ruta (CNN ResNet50).
-      Paso 3: Síntesis e interpretación conjunta para recuperar el runbook exacto.
+    Coordina la ejecución de los 3 pasos del flujo multimodal en formato v2.0:
+      OPERACIÓN 1: Procesamiento e inferencia de texto (NLP + SVM).
+      OPERACIÓN 2: Clasificación visual (CNN ResNet50).
+      OPERACIÓN 3: Interpretación multimodal y respuesta operativa.
     """
-    print("\n" + "=" * 65)
-    print("PROCESANDO SOLICITUD MULTIMODAL...")
-    
-    # --- PASO 1: INFERENCIA TEXTUAL ---
-    intencion_txt, conf_txt, resp_txt = predecir_intencion_texto(texto_usuario)
-    print(f"[1. Componente Textual] Intención: '{intencion_txt}' | Confianza: {conf_txt:.2%}")
-    
-    # --- PASO 2: INFERENCIA VISUAL (OPCIONAL) ---
-    if ruta_imagen and ruta_imagen.strip() != "":
-        try:
-            clase_vis, conf_vis, intencion_vis = clasificar_imagen_incidente(ruta_imagen.strip())
-            print(f"[2. Componente Visual ] Categoría: '{clase_vis}' -> Intención: '{intencion_vis}' | Confianza: {conf_vis:.2%}")
-            
-            # --- PASO 3: SÍNTESIS Y POLÍTICA DE DECISIÓN MULTIMODAL ---
-            print("[3. Síntesis Multimodal]")
-            if intencion_txt == intencion_vis:
-                # Caso ideal: Concordancia entre ambas modalidades
-                print(f"    -> Diagnóstico CONFIRMADO: Tanto el texto como la imagen coinciden en '{intencion_txt}'.")
-                respuesta_final = intenciones_runbooks[intencion_txt]["respuesta"]
-            elif conf_vis > conf_txt:
-                # La descripción textual fue vaga (ej. "revisa esto") pero la captura es clara
-                print(f"    -> Priorización VISUAL: La evidencia gráfica ({clase_vis}) tiene mayor certeza ({conf_vis:.2%}) que el texto.")
-                respuesta_final = intenciones_runbooks[intencion_vis]["respuesta"]
-            else:
-                # El texto es altamente específico (ej. solicitud de escalamiento L3)
-                print(f"    -> Priorización TEXTUAL: La descripción operativa ({intencion_txt}) tiene mayor certeza ({conf_txt:.2%}).")
-                respuesta_final = resp_txt
-                
-        except FileNotFoundError as e:
-            # Manejo resiliente de errores (Graceful Degradation) si la ruta de imagen es inválida
-            print(f"[2. Componente Visual ] Error: {e}. Continuando solo con análisis textual.")
-            respuesta_final = resp_txt
-    else:
-        print("[2. Componente Visual ] Sin imagen adjunta.")
-        print("[3. Síntesis Multimodal] Resolución basada en modelo supervisado de texto.")
-        respuesta_final = resp_txt
+    print("\n" + "=" * 78)
+    print("  IASupportAssistant v2.0 — Diagnóstico Multimodal (Texto + Visión)")
+    print("=" * 78)
+    print(f'[Entrada Analista - Texto] : "{texto_usuario}"')
+    ruta_limpia = ruta_imagen.strip() if ruta_imagen else ""
+    print(f"[Entrada Analista - Imagen]: {ruta_limpia if ruta_limpia else 'No adjunta'}")
 
-    print("=" * 65)
-    print(f"Respuesta del Asistente:\n{respuesta_final}\n")
+    # --- OPERACIÓN 1: TEXTO ---
+    detalle_txt = predecir_intencion_texto_detallado(texto_usuario)
+    tokens_txt = detalle_txt["tokens"]
+    intencion_txt = detalle_txt["intencion"]
+    conf_txt = detalle_txt["confianza"]
+    resp_txt = detalle_txt["respuesta"]
+
+    print("\n--- [OPERACIÓN 1: PROCESAMIENTO E INFERENCIA DE TEXTO (NLP + SVM)] ---")
+    print(f"> Tokens procesados : {tokens_txt}")
+    print(f"> Intención detectada : {intencion_txt} (Confianza: {conf_txt * 100:.1f} %)")
+
+    # --- OPERACIÓN 2 y 3: VISIÓN + INTERPRETACIÓN MULTIMODAL ---
+    if ruta_limpia:
+        try:
+            detalle_vis = clasificar_imagen_incidente_detallado(ruta_limpia)
+            clase_vis = detalle_vis["clase_visual"]
+            conf_vis = detalle_vis["confianza"]
+            intencion_vis = detalle_vis["intencion_asociada"]
+            tensor_shape = detalle_vis["tensor_shape"]
+            normalizacion = detalle_vis["normalizacion"]
+
+            print("\n--- [OPERACIÓN 2: CLASIFICACIÓN VISUAL (CNN ResNet50)] ---")
+            print(f"> Tensor de entrada : {tensor_shape} | Normalización: {normalizacion}")
+            print(f"> Categoría visual  : {clase_vis} (Confianza: {conf_vis * 100:.1f} %)")
+
+            print("\n--- [OPERACIÓN 3: INTERPRETACIÓN MULTIMODAL Y RESPUESTA OPERATIVA] ---")
+            if intencion_txt == intencion_vis:
+                print(
+                    f"> Estado de validación: COHERENCIA ALTA (Texto y evidencia visual coinciden en '{intencion_txt}')."
+                )
+                intencion_final = intencion_txt
+            elif conf_vis > conf_txt:
+                print(
+                    f"> Estado de validación: PRIORIZACIÓN VISUAL ({clase_vis} supera en confianza a '{intencion_txt}')."
+                )
+                intencion_final = intencion_vis
+            else:
+                print(
+                    f"> Estado de validación: PRIORIZACIÓN TEXTUAL ('{intencion_txt}' supera en confianza a {clase_vis})."
+                )
+                intencion_final = intencion_txt
+
+            _imprimir_runbook_estructurado(intencion_final, resp_txt)
+
+        except FileNotFoundError as e:
+            print("\n--- [OPERACIÓN 2: CLASIFICACIÓN VISUAL (CNN ResNet50)] ---")
+            print(f"> Error de carga     : {e}")
+
+            print("\n--- [OPERACIÓN 3: INTERPRETACIÓN MULTIMODAL Y RESPUESTA OPERATIVA] ---")
+            print("> Estado de validación: DEGRADACIÓN CONTROLADA (Resolución solo por modalidad textual).")
+            _imprimir_runbook_estructurado(intencion_txt, resp_txt)
+    else:
+        print("\n--- [OPERACIÓN 2: CLASIFICACIÓN VISUAL (CNN ResNet50)] ---")
+        print("> Estado visual     : Sin evidencia gráfica adjunta.")
+
+        print("\n--- [OPERACIÓN 3: INTERPRETACIÓN MULTIMODAL Y RESPUESTA OPERATIVA] ---")
+        print("> Estado de validación: MODALIDAD ÚNICA TEXTUAL (Resolución por clasificador SVM).")
+        _imprimir_runbook_estructurado(intencion_txt, resp_txt)
+
+    print("=" * 78 + "\n")
 
 
 def ejecutar_pipeline():
@@ -71,13 +112,13 @@ def ejecutar_pipeline():
     print("  Dominio: Portal Web de Facturación en la Nube (Oracle/SQL)")
     print("  (Escribe 'salir' en la consulta para terminar)")
     print("=================================================================")
-    
+
     while True:
         entrada_texto = input("\n¿Dime qué incidente operativo reportas?: ")
-        if entrada_texto.lower().strip() == 'salir':
+        if entrada_texto.lower().strip() == "salir":
             print("Apagando Asistente Multimodal... ¡Hasta luego!")
             break
-            
+
         entrada_imagen = input("Ruta de captura de pantalla del error (Enter para omitir): ")
         procesar_consulta_multimodal(entrada_texto, entrada_imagen)
 
