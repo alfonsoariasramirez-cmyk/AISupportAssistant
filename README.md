@@ -1,6 +1,6 @@
 # 🤖 AISupportAssistant: Asistente de Soporte Operativo L1
 
-Este proyecto es nace del prototipo de un asistente inteligente pensado para ayudar a equipos de soporte técnico y operaciones a diagnosticar fallas más rápido. La idea surge con un objetivo claro: reducir el tiempo que toma resolver un incidente crítico (MTTR) permitiendo que el analista de soporte describa el problema en sus propias palabras y, además, pueda adjuntar una captura de pantalla del error para recibir los pasos de solución (obteniendolos de  los runbooks entregados por parte del equipo de desarrollo).
+Este proyecto nace del prototipo de un asistente inteligente pensado para ayudar a equipos de soporte técnico y operaciones a diagnosticar fallas más rápido. La idea surge con un objetivo claro: reducir el tiempo que toma resolver un incidente crítico (MTTR) permitiendo que el analista de soporte describa el problema en sus propias palabras y, además, pueda adjuntar una captura de pantalla del error para recibir los pasos de solución (obteniendolos de  los runbooks entregados por parte del equipo de desarrollo).
 
 Durante los temas de la materia, el asistente fue evolucionando desde un sistema sencillo basado en texto hasta un modelo multimodal que combina **Procesamiento de Lenguaje Natural (NLP)** y **Visión por Computadora**.
 
@@ -59,16 +59,15 @@ Para la segunda entrega se dio un salto de reglas fijas a modelos entrenados cap
 
    👉 **[Descargar dataset_imagenes desde OneDrive](https://1drv.ms/f/c/d1f942fca79dd4e3/IgCl1wxI7jWURLax_WE7VG6nAXdUT8iyQoKAqLk3KYNKai0?e=sCyfYu)**
 
-   👉 **[Descargar de modelo entrenado keras desde OneDrive]
-(https://1drv.ms/u/c/d1f942fca79dd4e3/IQCwGTmWHP6YTYZp7SKyrBIIAdpte1b_D6Zttur5rWmzmEM?e=ptIFM9)**
+   👉 **[Descargar de modelo entrenado keras desde OneDrive](https://1drv.ms/u/c/d1f942fca79dd4e3/IQCwGTmWHP6YTYZp7SKyrBIIAdpte1b_D6Zttur5rWmzmEM?e=ptIFM9)**
 
    * Coloca la carpeta `dataset_imagenes/` y el archivo modelo_visual_resnet50.keras descargados en la raíz del proyecto (al mismo nivel que `main.py`), verificando que la carpeta de imagenes contenga las subcarpetas por clase: `alerta_base_datos`, `error_http_500`, `fallo_pipeline_cicd` y `terminal_logs_error`.
 
 
    **En caso que requiera reentrenar el asistente**
    * Ejecute el script de visión para entrenar y genere el archivo `modelo_visual_resnet50.keras`:
-  e   ```bash
-     python clasificador_visual.py
+   ```bash
+   python clasificador_visual.py
      ```
 
 5. **Para probar el asistente**
