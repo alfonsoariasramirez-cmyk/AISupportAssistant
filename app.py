@@ -9,6 +9,7 @@ import tempfile
 import pandas as pd
 import streamlit as st
 from agente_soporte import agente_global
+from clasificador_visual import asegurar_modelo_visual_disponible, MODELO_VISUAL_PATH
 
 st.set_page_config(
     page_title="IASupportAssistant - Proyecto Final",
@@ -18,14 +19,30 @@ st.set_page_config(
 
 
 @st.cache_resource
-def obtener_agente():
-    return agente_global
+def inicializar_sistema():
+    try:
+        import nltk
+        for recurso in ["punkt", "punkt_tab", "stopwords"]:
+            try:
+                nltk.data.find(f"tokenizers/{recurso}" if "punkt" in recurso else f"corpora/{recurso}")
+            except LookupError:
+                nltk.download(recurso, quiet=True)
+    except Exception:
+        pass
+
+    modelo_listo = asegurar_modelo_visual_disponible(MODELO_VISUAL_PATH)
+    return agente_global, modelo_listo
 
 
-agente = obtener_agente()
+agente, modelo_visual_listo = inicializar_sistema()
 
 st.title("IASupportAssistant — Asistente Multimodal de Soporte L1/L2")
 st.caption("Portal Web de Facturación en la Nube (Oracle/SQL) | NLP (TF-IDF + SVM) + Visión (ResNet50)")
+
+if not modelo_visual_listo:
+    st.warning(
+        "El modelo visual (.keras) aún no está disponible en disco. Verifica MODELO_VISUAL_URL o reintenta la descarga."
+    )
 
 tab_diag, tab_metricas, tab_api = st.tabs([
     "Diagnóstico Multimodal",

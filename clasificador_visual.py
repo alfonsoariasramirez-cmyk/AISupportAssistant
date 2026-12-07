@@ -13,6 +13,7 @@
 import os
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "2"
 
+import urllib.request
 import numpy as np
 import tensorflow as tf
 from tensorflow.keras.applications import ResNet50
@@ -40,6 +41,70 @@ MAPEO_VISUAL_A_INTENCION = {
 }
 
 MODELO_VISUAL_PATH = "modelo_visual_resnet50.keras"
+MODELO_VISUAL_URL_DEFAULT = (
+    "https://github.com/alfonsoariasramirez-cmyk/AISupportAssistant/"
+    "releases/download/v2.0-modelo-visual/modelo_visual_resnet50.keras"
+)
+
+
+def _obtener_url_modelo_visual() -> str:
+    """Obtiene la URL del modelo visual desde entorno, Streamlit Secrets o valor por defecto."""
+    url_env = os.getenv("MODELO_VISUAL_URL", "").strip()
+    if url_env:
+        return url_env
+
+    try:
+        import streamlit as st
+        if "MODELO_VISUAL_URL" in st.secrets:
+            url_secret = str(st.secrets["MODELO_VISUAL_URL"]).strip()
+            if url_secret:
+                return url_secret
+    except Exception:
+        pass
+
+    return MODELO_VISUAL_URL_DEFAULT
+
+
+def asegurar_modelo_visual_disponible(ruta_destino: str = MODELO_VISUAL_PATH) -> bool:
+    """
+    Verifica si existe el archivo .keras local; si no existe, intenta descargarlo
+    desde la URL configurada. Devuelve True si queda disponible en disco.
+    """
+    if os.path.exists(ruta_destino) and os.path.getsize(ruta_destino) > 0:
+        return True
+
+    url = _obtener_url_modelo_visual()
+    if not url:
+        return False
+
+    try:
+        carpeta = os.path.dirname(ruta_destino)
+        if carpeta:
+            os.makedirs(carpeta, exist_ok=True)
+
+        ruta_temp = f"{ruta_destino}.descargando"
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "IASupportAssistant/2.0"},
+        )
+        with urllib.request.urlopen(req, timeout=180) as respuesta, open(ruta_temp, "wb") as salida:
+            while True:
+                bloque = respuesta.read(1024 * 1024)
+                if not bloque:
+                    break
+                salida.write(bloque)
+
+        os.replace(ruta_temp, ruta_destino)
+        return os.path.exists(ruta_destino) and os.path.getsize(ruta_destino) > 0
+    except Exception as exc:
+        ruta_temp = f"{ruta_destino}.descargando"
+        if os.path.exists(ruta_temp):
+            try:
+                os.remove(ruta_temp)
+            except OSError:
+                pass
+        print(f"[AVISO] No se pudo descargar '{ruta_destino}' desde '{url}': {exc}")
+        return False
 
 
 def _imprimir_tablas_evaluacion_visual(y_true, y_pred, clases):
@@ -206,10 +271,13 @@ def clasificar_imagen_incidente_detallado(ruta_imagen: str):
     if not os.path.exists(ruta_imagen):
         raise FileNotFoundError(f"La imagen '{ruta_imagen}' no existe.")
 
-    if os.path.exists(MODELO_VISUAL_PATH):
+    disponible = asegurar_modelo_visual_disponible(MODELO_VISUAL_PATH)
+    if disponible and os.path.exists(MODELO_VISUAL_PATH):
         modelo = tf.keras.models.load_model(MODELO_VISUAL_PATH)
     else:
-        modelo = construir_modelo_resnet50(len(CLASES_VISUALES))
+        raise RuntimeError(
+            f"No se pudo cargar ni descargar '{MODELO_VISUAL_PATH}' desde el Release."
+        )
 
     img = load_img(ruta_imagen, target_size=(224, 224))
     img_array = img_to_array(img)
